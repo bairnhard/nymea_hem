@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import logging
 import ssl
@@ -13,6 +14,14 @@ _LOGGER = logging.getLogger(__name__)
 
 class NymeaError(Exception):
     """Base exception raised by the nymea client."""
+
+
+class NymeaAuthError(NymeaError):
+    """The server rejected the username or password."""
+
+
+class NymeaUnauthorized(NymeaError):
+    """The server rejected the session token."""
 
 
 class NymeaRequestTimeout(NymeaError):
@@ -42,6 +51,7 @@ class NymeaClient:
         self._read_timeout = 15
         self._request_id = 0
         self._receive_buffer = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         # A StreamReader may only have one active reader. All requests, including
         # reconnect/authentication, therefore share one lock.
         self._request_lock = asyncio.Lock()
@@ -49,11 +59,12 @@ class NymeaClient:
 
     def is_connected(self) -> bool:
         """Return whether the socket is open."""
-        return bool(
-            self._reader
-            and self._writer
-            and not self._writer.is_closing()
-        )
+        return bool(self._reader and self._writer and not self._writer.is_closing())
+
+    @property
+    def server_info(self) -> dict[str, Any]:
+        """Return the information from the last handshake."""
+        return self._server_info
 
     def _next_request_id(self) -> int:
         self._request_id += 1
@@ -83,7 +94,7 @@ class NymeaClient:
                 ),
                 timeout=self._connection_timeout,
             )
-        except (asyncio.TimeoutError, OSError) as err:
+        except (TimeoutError, OSError) as err:
             raise ConnectionError(
                 f"Could not connect to {self._host}:{self._port}: {err}"
             ) from err
@@ -119,13 +130,14 @@ class NymeaClient:
                 chunk = await asyncio.wait_for(
                     self._reader.read(4096), timeout=read_timeout
                 )
-            except asyncio.TimeoutError as err:
+            except TimeoutError as err:
                 raise NymeaRequestTimeout(
                     f"No response for request {request_id} within {read_timeout} seconds"
                 ) from err
             if not chunk:
                 raise ConnectionError("Connection closed by remote host")
-            self._receive_buffer += chunk.decode()
+            # A chunk may end in the middle of a multi-byte character.
+            self._receive_buffer += self._decoder.decode(chunk)
 
     async def _send_locked(
         self,
@@ -148,15 +160,27 @@ class NymeaClient:
         self._writer.write((json.dumps(request) + "\n").encode())
         await self._writer.drain()
         response = await self._read_response_locked(request_id, response_timeout)
+        if response.get("status") == "unauthorized":
+            raise NymeaUnauthorized(f"{method}: session token rejected")
         if response.get("status") != "success":
             raise NymeaError(
                 f"{method} failed: {response.get('error', 'Unknown error')}"
             )
         return response
 
-    async def _authenticate_locked(self) -> None:
-        await self._close_locked()
-        await self._connect_locked()
+    async def _open_session_locked(self) -> None:
+        """Connect and, only if there is no token yet, log in.
+
+        The token outlives the connection. Reusing it means that a network
+        hiccup never leads to repeated logins, which can lock the account.
+        """
+        if not self.is_connected():
+            await self._connect_locked()
+            await self._hello_locked()
+        if not self._token:
+            await self._login_locked()
+
+    async def _hello_locked(self) -> None:
         hello = await self._send_locked("JSONRPC.Hello", include_token=False)
         hello_params = hello.get("params", {})
         self._server_info = {
@@ -171,6 +195,8 @@ class NymeaClient:
             "uuid": hello_params.get("uuid"),
             "version": hello_params.get("version"),
         }
+
+    async def _login_locked(self) -> None:
         auth = await self._send_locked(
             "JSONRPC.Authenticate",
             {
@@ -182,7 +208,7 @@ class NymeaClient:
         )
         auth_params = auth.get("params", {})
         if not auth_params.get("success", False) or not auth_params.get("token"):
-            raise NymeaError("Authentication failed")
+            raise NymeaAuthError("Username or password rejected")
         self._token = auth_params["token"]
         _LOGGER.info(
             "Authenticated with %s (version %s)",
@@ -191,10 +217,10 @@ class NymeaClient:
         )
 
     async def authenticate(self) -> None:
-        """Create a fresh authenticated session."""
+        """Connect and log in."""
         async with self._request_lock:
             try:
-                await self._authenticate_locked()
+                await self._open_session_locked()
             except Exception:
                 await self._close_locked()
                 raise
@@ -205,18 +231,28 @@ class NymeaClient:
         params: dict[str, Any] | None = None,
         *,
         response_timeout: float | None = None,
+        keep_on_timeout: bool = False,
     ) -> dict[str, Any]:
         async with self._request_lock:
             try:
-                if not self.is_connected() or not self._token:
-                    await self._authenticate_locked()
-                return await self._send_locked(
-                    method, params, response_timeout=response_timeout
-                )
+                await self._open_session_locked()
+                try:
+                    return await self._send_locked(
+                        method, params, response_timeout=response_timeout
+                    )
+                except NymeaUnauthorized:
+                    # The token was revoked: log in once and repeat.
+                    self._token = None
+                    await self._login_locked()
+                    return await self._send_locked(
+                        method, params, response_timeout=response_timeout
+                    )
             except NymeaRequestTimeout:
-                # A timed-out command may still be running on the appliance.
-                # Keep the healthy socket open so a late response can be
-                # discarded by request id and the state can be read back.
+                # A timed-out command may still be running on the appliance, so
+                # its late answer is awaited on the same socket. A timed-out read
+                # is taken as a dead connection.
+                if not keep_on_timeout:
+                    await self._close_locked()
                 raise
             except Exception:
                 await self._close_locked()
@@ -263,7 +299,10 @@ class NymeaClient:
         )
         try:
             response = await self._rpc_call(
-                "Integrations.ExecuteAction", params, response_timeout=5
+                "Integrations.ExecuteAction",
+                params,
+                response_timeout=5,
+                keep_on_timeout=True,
             )
         except NymeaRequestTimeout:
             _LOGGER.info(
@@ -291,8 +330,8 @@ class NymeaClient:
         writer = self._writer
         self._reader = None
         self._writer = None
-        self._token = None
         self._receive_buffer = ""
+        self._decoder.reset()
         if writer:
             writer.close()
             try:

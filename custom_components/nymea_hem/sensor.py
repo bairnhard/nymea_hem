@@ -10,72 +10,27 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import (
-    PERCENTAGE,
-    UnitOfElectricCurrent,
-    UnitOfElectricPotential,
-    UnitOfEnergy,
-    UnitOfFrequency,
-    UnitOfPower,
-    UnitOfTemperature,
-    UnitOfTime,
-)
-from homeassistant.helpers.device_registry import async_get as async_get_device_registry
-from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.const import EntityCategory, UnitOfEnergy
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.typing import StateType
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import (
-    ATTR_STATE_NAME,
-    ATTR_STATE_TYPE_ID,
-    ATTR_THING_CLASS_ID,
-    ATTR_THING_CLASS_NAME,
-    ATTR_VALUE_IN_STATE,
-    ATTR_VALUE_PAYLOAD,
-    DOMAIN,
-)
-from .entity import writable_state_map
+from .const import DOMAIN, UNIT_MAP
+from .entity import NymeaEntity, state_types, writable_state_map
 
 _LOGGER = logging.getLogger(__name__)
 
-UNIT_MAP: dict[str, str | None] = {
-    "UnitAmpere": UnitOfElectricCurrent.AMPERE,
-    "UnitDegreeCelsius": UnitOfTemperature.CELSIUS,
-    "UnitEuroCentPerKiloWattHour": "ct/kWh",
-    "UnitHertz": UnitOfFrequency.HERTZ,
-    "UnitHours": UnitOfTime.HOURS,
-    "UnitKiloWattHour": UnitOfEnergy.KILO_WATT_HOUR,
-    "UnitLux": "lx",
-    "UnitMinutes": UnitOfTime.MINUTES,
-    "UnitNone": None,
-    "UnitOhm": "Ω",
-    "UnitPartsPerMillion": "ppm",
-    "UnitPercentage": PERCENTAGE,
-    "UnitSeconds": UnitOfTime.SECONDS,
-    "UnitUnixTime": None,
-    "UnitVolt": UnitOfElectricPotential.VOLT,
-    "UnitVoltAmpereReactive": "var",
-    "UnitWatt": UnitOfPower.WATT,
+# The unit alone decides the device class: Home Assistant rejects a device class
+# whose unit does not fit.
+UNIT_DEVICE_CLASSES = {
+    "°C": SensorDeviceClass.TEMPERATURE,
+    "W": SensorDeviceClass.POWER,
+    "V": SensorDeviceClass.VOLTAGE,
+    "A": SensorDeviceClass.CURRENT,
+    "Hz": SensorDeviceClass.FREQUENCY,
+    "lx": SensorDeviceClass.ILLUMINANCE,
 }
-
-INTERFACE_DEVICE_CLASS_MAP: dict[str, SensorDeviceClass] = {
-    "temperaturesensor": SensorDeviceClass.TEMPERATURE,
-    "energymeter": SensorDeviceClass.ENERGY,
-    "smartmeter": SensorDeviceClass.ENERGY,
-    "smartmeterproducer": SensorDeviceClass.POWER,
-    "powersocket": SensorDeviceClass.POWER,
-}
-
-MEASUREMENT_DEVICE_CLASSES = {
-    SensorDeviceClass.TEMPERATURE,
-    SensorDeviceClass.POWER,
-    SensorDeviceClass.CURRENT,
-    SensorDeviceClass.VOLTAGE,
-    SensorDeviceClass.FREQUENCY,
-    SensorDeviceClass.ILLUMINANCE,
-}
-
-ENERGY_TOTAL_KEYWORDS = {
+ENERGY_TOTAL_KEYWORDS = (
     "energy",
     "meter",
     "consumption",
@@ -83,22 +38,9 @@ ENERGY_TOTAL_KEYWORDS = {
     "import",
     "export",
     "total",
-}
-POWER_KEYWORDS = {"power", "load"}
-TEMPERATURE_KEYWORDS = {"temperature", "temp"}
-CURRENT_KEYWORDS = {"current", "ampere", "amps"}
-VOLTAGE_KEYWORDS = {"voltage", "volt"}
-FREQUENCY_KEYWORDS = {"frequency", "hertz"}
-ILLUMINANCE_KEYWORDS = {"illuminance", "brightness", "lux"}
-DATETIME_KEYWORDS = {
-    "time",
-    "slot",
-    "timestamp",
-    "date",
-    "iso",
-    "datetime",
-    "when",
-}
+)
+METER_INTERFACES = {"energymeter", "smartmeter"}
+DATETIME_KEYWORDS = ("time", "date")
 
 
 def convert_value(value: Any, value_type: str) -> Any:
@@ -127,255 +69,82 @@ def is_numeric_value_type(value_type: str) -> bool:
     return value_type in {"Double", "Int", "Uint"}
 
 
-def infer_device_class(
-    thing_data: dict[str, Any],
-    state_type: dict[str, Any],
-    native_unit: str | None,
-    value_type: str,
-) -> SensorDeviceClass | None:
-    """Infer Home Assistant device class from interface, unit and naming."""
-    interfaces = [str(i).lower() for i in thing_data.get("interfaces", [])]
-    for interface in interfaces:
-        if interface in INTERFACE_DEVICE_CLASS_MAP:
-            return INTERFACE_DEVICE_CLASS_MAP[interface]
+def classify(
+    thing: dict[str, Any], state_type: dict[str, Any]
+) -> tuple[SensorDeviceClass | None, SensorStateClass | None]:
+    """Return device class and state class of a nymea state.
 
-    state_name = str(state_type.get("name", "")).lower()
-    display_name = str(state_type.get("displayName", "")).lower()
-    text = f"{state_name} {display_name}"
+    Every number gets a state class, so it is recorded in the statistics and
+    drawn as a line.
+    """
+    if not is_numeric_value_type(state_type.get("type", "String")):
+        return None, None
+    nymea_unit = state_type.get("unit")
+    if nymea_unit == "UnitUnixTime":
+        return None, None
+    unit = UNIT_MAP.get(nymea_unit, nymea_unit)
+    name = f"{state_type.get('name', '')} {state_type.get('displayName', '')}".lower()
 
-    if any(k in text for k in DATETIME_KEYWORDS):
-        _LOGGER.debug(
-            "Datetime indicator in sensor name %s; skipping numeric device classes",
-            state_type.get("displayName"),
-        )
-        return None
+    if unit == UnitOfEnergy.KILO_WATT_HOUR:
+        if "capacity" in name:
+            return SensorDeviceClass.ENERGY_STORAGE, SensorStateClass.MEASUREMENT
+        interfaces = {str(i).lower() for i in thing.get("interfaces", [])}
+        if interfaces & METER_INTERFACES or any(
+            keyword in name for keyword in ENERGY_TOTAL_KEYWORDS
+        ):
+            return SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING
+        return None, SensorStateClass.MEASUREMENT
 
-    if not is_numeric_value_type(value_type):
-        return None
-
-    if native_unit == UnitOfTemperature.CELSIUS:
-        return SensorDeviceClass.TEMPERATURE
-    if native_unit == UnitOfEnergy.KILO_WATT_HOUR:
-        return SensorDeviceClass.ENERGY
-    if native_unit == UnitOfPower.WATT:
-        return SensorDeviceClass.POWER
-    if native_unit == UnitOfElectricPotential.VOLT:
-        return SensorDeviceClass.VOLTAGE
-    if native_unit == UnitOfElectricCurrent.AMPERE:
-        return SensorDeviceClass.CURRENT
-    if native_unit == UnitOfFrequency.HERTZ:
-        return SensorDeviceClass.FREQUENCY
-    if native_unit == "lx":
-        return SensorDeviceClass.ILLUMINANCE
-
-    if any(k in text for k in TEMPERATURE_KEYWORDS):
-        return SensorDeviceClass.TEMPERATURE
-    if any(k in text for k in POWER_KEYWORDS):
-        return SensorDeviceClass.POWER
-    if any(k in text for k in CURRENT_KEYWORDS):
-        return SensorDeviceClass.CURRENT
-    if any(k in text for k in VOLTAGE_KEYWORDS):
-        return SensorDeviceClass.VOLTAGE
-    if any(k in text for k in FREQUENCY_KEYWORDS):
-        return SensorDeviceClass.FREQUENCY
-    if any(k in text for k in ILLUMINANCE_KEYWORDS):
-        return SensorDeviceClass.ILLUMINANCE
-    if any(k in text for k in ENERGY_TOTAL_KEYWORDS):
-        return SensorDeviceClass.ENERGY
-
-    return None
+    if not unit and any(keyword in name for keyword in DATETIME_KEYWORDS):
+        return None, None
+    return UNIT_DEVICE_CLASSES.get(unit), SensorStateClass.MEASUREMENT
 
 
-def infer_state_class(
-    thing_data: dict[str, Any],
-    state_type: dict[str, Any],
-    device_class: SensorDeviceClass | None,
-    native_unit: str | None,
-    value_type: str,
-) -> SensorStateClass | None:
-    """Infer Home Assistant state class."""
-    if not is_numeric_value_type(value_type):
-        return None
-
-    if device_class in MEASUREMENT_DEVICE_CLASSES:
-        return SensorStateClass.MEASUREMENT
-
-    if (
-        device_class == SensorDeviceClass.ENERGY
-        and native_unit == UnitOfEnergy.KILO_WATT_HOUR
-    ):
-        state_name = str(state_type.get("name", "")).lower()
-        display_name = str(state_type.get("displayName", "")).lower()
-        text = f"{state_name} {display_name}"
-
-        if any(k in text for k in ENERGY_TOTAL_KEYWORDS):
-            return SensorStateClass.TOTAL_INCREASING
-
-        interfaces = [str(i).lower() for i in thing_data.get("interfaces", [])]
-        if "energymeter" in interfaces or "smartmeter" in interfaces:
-            return SensorStateClass.TOTAL_INCREASING
-
-    return None
-
-
-async def async_setup_entry(hass, config_entry, async_add_entities):
+async def async_setup_entry(hass, config_entry, async_add_entities) -> None:
     """Set up sensors for the Nymea integration."""
-    entry_data = hass.data[DOMAIN][config_entry.entry_id]
-    coordinator = entry_data["coordinator"]
-    server_info = entry_data.get("server_info", {})
-
-    device_registry = async_get_device_registry(hass)
-
-    server_identifier = server_info.get("uuid", f"unknown_{config_entry.entry_id}")
-    server_device = device_registry.async_get_or_create(
-        config_entry_id=config_entry.entry_id,
-        identifiers={(DOMAIN, server_identifier)},
-        name=server_info.get("name", "Nymea Server"),
-        manufacturer="Nymea",
-        model=server_info.get("server", "Unknown Model"),
-        sw_version=server_info.get("version", "Unknown"),
-    )
-
-    sensors: list[SensorEntity] = [
-        NymeaServerInfoSensor(
-            coordinator=coordinator,
-            server_info=server_info,
-            server_identifier=server_identifier,
-        )
-    ]
+    coordinator = config_entry.runtime_data
+    sensors: list[SensorEntity] = [NymeaServerInfoSensor(coordinator)]
     for thing in coordinator.data or []:
-        state_types = thing.get("thingClassDetails", {}).get("stateTypes", [])
-        if not state_types:
-            _LOGGER.debug("No stateTypes available for thing %s", thing.get("name"))
+        if not thing.get("id"):
             continue
-
-        thing_identifier = thing.get("id")
-        if not thing_identifier:
-            continue
-
-        device_registry.async_get_or_create(
-            config_entry_id=config_entry.entry_id,
-            identifiers={(DOMAIN, thing_identifier)},
-            name=thing.get("name", "Nymea Thing"),
-            manufacturer="Nymea",
-            model=thing.get("thingClassName") or thing.get("thingClassId") or "Thing",
-            via_device=(DOMAIN, server_identifier),
-        )
-
-        state_type_map = {
-            state_type["id"]: state_type
-            for state_type in state_types
-            if "id" in state_type
-        }
-        writable_states = writable_state_map(thing)
-
+        types = state_types(thing)
+        writable = writable_state_map(thing)
         for state in thing.get("states", []):
-            state_type = state_type_map.get(state.get("stateTypeId"))
-            if not state_type or state_type.get("id") in writable_states:
-                continue
-
-            sensors.append(
-                NymeaHEMStateSensor(
-                    coordinator=coordinator,
-                    thing_data=thing,
-                    state_type=state_type,
-                    server_identifier=server_identifier,
-                )
-            )
-
+            state_type = types.get(state.get("stateTypeId"))
+            if state_type and state_type["id"] not in writable:
+                sensors.append(NymeaStateSensor(coordinator, thing, state_type))
     async_add_entities(sensors)
 
 
-class NymeaHEMStateSensor(CoordinatorEntity, SensorEntity):
-    """Representation of a single Nymea state as Home Assistant sensor."""
+class NymeaStateSensor(NymeaEntity, SensorEntity):
+    """A read-only nymea state."""
 
-    _attr_has_entity_name = True
+    _unrecorded_attributes = frozenset({"value_payload"})
+    _max_state_len = 255
 
     def __init__(
-        self,
-        coordinator,
-        thing_data: dict[str, Any],
-        state_type: dict[str, Any],
-        server_identifier: str,
+        self, coordinator, thing: dict[str, Any], state_type: dict[str, Any]
     ) -> None:
-        """Initialize the sensor."""
-        super().__init__(coordinator)
-        self._thing_data = thing_data
+        super().__init__(coordinator, thing)
         self._state_type = state_type
-        self._server_identifier = server_identifier
         self._value_type = state_type.get("type", "String")
-        self._max_state_len = 255
-
-        display_name = (
+        self._attr_name = (
             state_type.get("displayName") or state_type.get("name") or "Unknown"
         )
-        self._attr_name = display_name
-        self._attr_unique_id = f"{thing_data['id']}_{state_type['id']}"
-
+        self._attr_unique_id = f"{thing['id']}_{state_type['id']}"
         nymea_unit = state_type.get("unit")
-        native_unit = UNIT_MAP.get(nymea_unit, nymea_unit)
-        self._attr_native_unit_of_measurement = native_unit
-
-        self._attr_device_class = infer_device_class(
-            thing_data=thing_data,
-            state_type=state_type,
-            native_unit=native_unit,
-            value_type=self._value_type,
-        )
-        self._attr_state_class = infer_state_class(
-            thing_data=thing_data,
-            state_type=state_type,
-            device_class=self._attr_device_class,
-            native_unit=native_unit,
-            value_type=self._value_type,
-        )
-
+        self._attr_native_unit_of_measurement = UNIT_MAP.get(nymea_unit, nymea_unit)
+        self._attr_device_class, self._attr_state_class = classify(thing, state_type)
         if self._value_type == "Double":
             self._attr_suggested_display_precision = 2
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return the Home Assistant device this sensor belongs to."""
-        thing_identifier = self._thing_data.get("id", self._attr_unique_id)
-        return DeviceInfo(
-            identifiers={(DOMAIN, thing_identifier)},
-            name=self._thing_data.get("name", "Nymea Thing"),
-            manufacturer="Nymea",
-            model=self._thing_data.get("thingClassName")
-            or self._thing_data.get("thingClassId")
-            or "Thing",
-            via_device=(DOMAIN, self._server_identifier),
-        )
-
-    def _get_live_thing_data(self) -> dict[str, Any]:
-        """Return the latest thing data from coordinator."""
-        current_thing_id = self._thing_data.get("id")
-        for thing in self.coordinator.data or []:
-            if thing.get("id") == current_thing_id:
-                return thing
-        return self._thing_data
-
-    def _get_live_state(self) -> dict[str, Any] | None:
-        """Return the current state object."""
-        thing = self._get_live_thing_data()
-        for state in thing.get("states", []):
-            if state.get("stateTypeId") == self._state_type.get("id"):
-                return state
-        return None
-
-    def _get_live_value(self) -> tuple[Any, Any]:
-        """Return converted and raw value."""
-        state = self._get_live_state()
-        if not state:
-            return None, None
-
-        raw_value = state.get("value")
-        converted = convert_value(raw_value, self._value_type)
-        return converted, raw_value
-
     def _get_state_value(self) -> tuple[StateType, Any, bool]:
         """Return the safe state, raw value and whether it fits in the state."""
-        value, raw_value = self._get_live_value()
+        state = self._state(self._state_type["id"])
+        raw_value = state.get("value") if state else None
+        value = (
+            None if raw_value is None else convert_value(raw_value, self._value_type)
+        )
         value_in_state = not isinstance(value, (dict, list, tuple, set)) and not (
             isinstance(value, str) and len(value) > self._max_state_len
         )
@@ -384,45 +153,35 @@ class NymeaHEMStateSensor(CoordinatorEntity, SensorEntity):
     @property
     def native_value(self) -> StateType:
         """Return the current value in a HA-safe shape."""
-        value, _, _ = self._get_state_value()
-        return value
+        return self._get_state_value()[0]
 
     @property
     def available(self) -> bool:
-        """Return availability."""
-        return self._get_live_state() is not None
+        """Unavailable while the server cannot be reached."""
+        return super().available and self._state(self._state_type["id"]) is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional attributes."""
-        thing = self._get_live_thing_data()
+        thing = self._live_thing()
         _, raw_value, value_in_state = self._get_state_value()
-
         attributes: dict[str, Any] = {
-            ATTR_STATE_TYPE_ID: self._state_type["id"],
-            ATTR_STATE_NAME: self._state_type.get("name"),
+            "state_type_id": self._state_type["id"],
+            "state_name": self._state_type.get("name"),
             "state_value_type": self._value_type,
-            "thing_id": self._thing_data.get("id"),
-            "thing_name": thing.get("name", self._thing_data.get("name")),
-            ATTR_THING_CLASS_ID: thing.get(
-                "thingClassId", self._thing_data.get("thingClassId")
-            ),
-            ATTR_THING_CLASS_NAME: thing.get(
-                "thingClassName", self._thing_data.get("thingClassName")
-            ),
-            "interfaces": thing.get(
-                "interfaces", self._thing_data.get("interfaces", [])
-            ),
+            "thing_id": self._thing.get("id"),
+            "thing_name": thing.get("name"),
+            "thing_class_id": thing.get("thingClassId"),
+            "thing_class_name": thing.get("thingClassName"),
+            "interfaces": thing.get("interfaces", []),
             "nymea_unit": self._state_type.get("unit"),
             "value_type": self._value_type,
+            "value_in_state": value_in_state,
         }
-
-        attributes[ATTR_VALUE_IN_STATE] = value_in_state
         if not value_in_state:
-            attributes[ATTR_VALUE_PAYLOAD] = raw_value
+            attributes["value_payload"] = raw_value
             if isinstance(raw_value, str):
                 attributes["value_length"] = len(raw_value)
-
         return attributes
 
 
@@ -432,49 +191,34 @@ class NymeaServerInfoSensor(CoordinatorEntity, SensorEntity):
     _attr_has_entity_name = True
     _attr_name = "Server Info"
     _attr_icon = "mdi:server"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(
-        self,
-        coordinator,
-        server_info: dict[str, Any],
-        server_identifier: str,
-    ) -> None:
-        """Initialize the server info sensor."""
+    def __init__(self, coordinator) -> None:
         super().__init__(coordinator)
-        self._server_info = server_info
-        self._server_identifier = server_identifier
-        self._attr_unique_id = f"{server_identifier}_server_info"
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return server device info."""
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._server_identifier)},
-            name=self._server_info.get("name", "Nymea Server"),
-            manufacturer="Nymea",
-            model=self._server_info.get("server", "Unknown Model"),
-            sw_version=self._server_info.get("version", "Unknown"),
-        )
+        identifier = coordinator.server_identifier
+        self._attr_unique_id = f"{identifier}_server_info"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, identifier)})
 
     @property
     def native_value(self) -> str | None:
         """Return server version as sensor state."""
-        return self._server_info.get("version")
+        return self.coordinator.client.server_info.get("version")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return server attributes."""
+        info = self.coordinator.client.server_info
         return {
-            "uuid": self._server_info.get("uuid"),
-            "protocol_version": self._server_info.get("protocol_version"),
-            "server_name": self._server_info.get("name"),
-            "language": self._server_info.get("language"),
-            "locale": self._server_info.get("locale"),
+            "uuid": info.get("uuid"),
+            "protocol_version": info.get("protocol_version"),
+            "server_name": info.get("name"),
+            "language": info.get("language"),
+            "locale": info.get("locale"),
             "experiences": [
                 exp.get("name")
-                for exp in self._server_info.get("experiences", [])
+                for exp in info.get("experiences") or []
                 if isinstance(exp, dict)
             ],
-            "authentication_required": self._server_info.get("authentication_required"),
-            "initial_setup_required": self._server_info.get("initial_setup_required"),
+            "authentication_required": info.get("authentication_required"),
+            "initial_setup_required": info.get("initial_setup_required"),
         }

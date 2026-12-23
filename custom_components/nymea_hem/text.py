@@ -4,30 +4,21 @@ from __future__ import annotations
 
 from homeassistant.components.text import TextEntity
 
-from .const import DOMAIN
-from .entity import NymeaWritableStateEntity, writable_state_map
+from .entity import NymeaWritableStateEntity, state_types, writable_state_map
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities) -> None:
-    data = hass.data[DOMAIN][config_entry.entry_id]
-    coordinator = data["coordinator"]
-    client = data["client"]
+    coordinator = config_entry.runtime_data
     entities = []
     for thing in coordinator.data or []:
-        state_types = {
-            state["id"]: state
-            for state in thing.get("thingClassDetails", {}).get("stateTypes", [])
-            if state.get("id")
-        }
+        types = state_types(thing)
         for state_id, (action, param) in writable_state_map(thing).items():
-            state_type = state_types[state_id]
+            state_type = types[state_id]
             if state_type.get("type") == "String" and not (
                 state_type.get("possibleValues") or param.get("allowedValues")
             ):
                 entities.append(
-                    NymeaStateText(
-                        coordinator, client, thing, state_type, action, param
-                    )
+                    NymeaStateText(coordinator, thing, state_type, action, param)
                 )
     async_add_entities(entities)
 

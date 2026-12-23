@@ -1,0 +1,46 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mit nymea verbinden",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "username": "Benutzername",
+          "password": "Passwort",
+          "ssl": "TLS verwenden",
+          "poll_interval": "Abfrageintervall (Sekunden)"
+        }
+      },
+      "reconfigure": {
+        "title": "Verbindung ändern",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "username": "Benutzername",
+          "password": "Passwort",
+          "ssl": "TLS verwenden",
+          "poll_interval": "Abfrageintervall (Sekunden)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Erneut anmelden",
+        "description": "Der nymea-Server hat Benutzername oder Passwort abgelehnt.",
+        "data": {
+          "username": "Benutzername",
+          "password": "Passwort"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Keine Verbindung. Prüfe Host, Port und TLS-Einstellung.",
+      "invalid_auth": "Benutzername oder Passwort abgelehnt."
+    },
+    "abort": {
+      "already_configured": "Dieser Server ist bereits eingerichtet.",
+      "reauth_successful": "Anmeldung aktualisiert.",
+      "reconfigure_successful": "Verbindung aktualisiert.",
+      "unique_id_mismatch": "Das ist ein anderer nymea-Server."
+    }
+  }
+}

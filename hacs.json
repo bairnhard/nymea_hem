@@ -1,6 +1,5 @@
 {
-    "name": "Nymea HEM",
-    "content_in_root": false,
-    "homeassistant": "2023.0.0",
-    "render_readme": true
-  }
+  "name": "Nymea HEM",
+  "homeassistant": "2025.8.0",
+  "render_readme": true
+}

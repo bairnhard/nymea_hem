@@ -6,28 +6,21 @@ from typing import Any
 
 from homeassistant.components.select import SelectEntity
 
-from .const import DOMAIN
-from .entity import NymeaWritableStateEntity, writable_state_map
+from .entity import NymeaWritableStateEntity, state_types, writable_state_map
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities) -> None:
-    data = hass.data[DOMAIN][config_entry.entry_id]
-    coordinator = data["coordinator"]
-    client = data["client"]
+    coordinator = config_entry.runtime_data
     entities = []
     for thing in coordinator.data or []:
-        state_types = {
-            state["id"]: state
-            for state in thing.get("thingClassDetails", {}).get("stateTypes", [])
-            if state.get("id")
-        }
+        types = state_types(thing)
         for state_id, (action, param) in writable_state_map(thing).items():
-            state_type = state_types[state_id]
+            state_type = types[state_id]
             values = state_type.get("possibleValues") or param.get("allowedValues")
             if values:
                 entities.append(
                     NymeaStateSelect(
-                        coordinator, client, thing, state_type, action, param, values
+                        coordinator, thing, state_type, action, param, values
                     )
                 )
     async_add_entities(entities)
@@ -36,10 +29,8 @@ async def async_setup_entry(hass, config_entry, async_add_entities) -> None:
 class NymeaStateSelect(NymeaWritableStateEntity, SelectEntity):
     """A writable state restricted to a list of values."""
 
-    def __init__(
-        self, coordinator, client, thing, state_type, action, param, values
-    ) -> None:
-        super().__init__(coordinator, client, thing, state_type, action, param)
+    def __init__(self, coordinator, thing, state_type, action, param, values) -> None:
+        super().__init__(coordinator, thing, state_type, action, param)
         labels = state_type.get("possibleValuesDisplayNames") or []
         if len(labels) != len(values):
             labels = [str(value) for value in values]
