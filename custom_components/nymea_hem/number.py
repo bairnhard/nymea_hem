@@ -4,48 +4,35 @@ from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity
 
-from .const import DOMAIN
+from .const import UNIT_MAP
 from .entity import (
     NUMERIC_TYPES,
     NymeaWritableStateEntity,
+    state_types,
     writable_state_map,
 )
-from .sensor import UNIT_MAP
-
-import logging
-
-_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities) -> None:
-    data = hass.data[DOMAIN][config_entry.entry_id]
-    coordinator = data["coordinator"]
-    client = data["client"]
+    coordinator = config_entry.runtime_data
     entities = []
     for thing in coordinator.data or []:
-        state_types = {
-            state["id"]: state
-            for state in thing.get("thingClassDetails", {}).get("stateTypes", [])
-            if state.get("id")
-        }
+        types = state_types(thing)
         for state_id, (action, param) in writable_state_map(thing).items():
-            state_type = state_types[state_id]
+            state_type = types[state_id]
             possible = state_type.get("possibleValues") or param.get("allowedValues")
             if state_type.get("type") in NUMERIC_TYPES and not possible:
                 entities.append(
-                    NymeaStateNumber(
-                        coordinator, client, thing, state_type, action, param
-                    )
+                    NymeaStateNumber(coordinator, thing, state_type, action, param)
                 )
-    _LOGGER.info("Adding %d writable nymea number entities", len(entities))
     async_add_entities(entities)
 
 
 class NymeaStateNumber(NymeaWritableStateEntity, NumberEntity):
     """A writable numeric nymea state."""
 
-    def __init__(self, coordinator, client, thing, state_type, action, param) -> None:
-        super().__init__(coordinator, client, thing, state_type, action, param)
+    def __init__(self, coordinator, thing, state_type, action, param) -> None:
+        super().__init__(coordinator, thing, state_type, action, param)
         live_state = next(
             (
                 state

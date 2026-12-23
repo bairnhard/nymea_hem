@@ -16,7 +16,8 @@ This custom integration allows Home Assistant to interface with Nymea devices, f
 - **Energy Dashboard Support**: Makes compatible energy sensors available to the Home Assistant Energy dashboard.
 - **Server Information**: Exposes Nymea server version and metadata.
 - **Continuous Polling**: Updates sensor states at the configured polling interval.
-- **Connection Recovery**: Adds connection checks, timeouts, re-authentication, and improved error handling.
+- **Connection Recovery**: Reconnects with the existing session token, so network problems never cause repeated logins.
+- **Reauthentication and reconfiguration**: Change credentials or connection settings without removing the integration.
 
 ## Requirements
 
@@ -26,9 +27,11 @@ This custom integration allows Home Assistant to interface with Nymea devices, f
 
 ## Installation
 
-1. Download or clone this repository into your Home Assistant `custom_components` directory.
-2. Restart Home Assistant through **Settings > System > Restart**.
-3. Add **Nymea HEM Integration** through **Settings > Devices & Services > Add Integration**.
+With HACS: add `https://github.com/bairnhard/nymea_hem` as a custom repository (category Integration), download **Nymea HEM** and restart Home Assistant.
+
+Manually: copy `custom_components/nymea_hem` into the `custom_components` folder of your configuration and restart Home Assistant.
+
+Then add **Nymea HEM Integration** under **Settings > Devices & Services > Add Integration**. Home Assistant 2025.8.0 or newer is required.
 
 ## Configuration
 
@@ -39,7 +42,9 @@ Provide the following details when adding the integration:
 - **Username**: Nymea username.
 - **Password**: Nymea password.
 - **SSL**: Whether to use an encrypted connection.
-- **Polling interval**: Defaults to `60 seconds`.
+- **Polling interval**: Defaults to `60 seconds` (5 to 3600).
+
+To change these later, use **Reconfigure** in the menu of the integration entry.
 
 Sensors are created for the states exposed by each Nymea thing. Units are mapped from Nymea values to Home Assistant units, for example `UnitWatt` to `W`.
 
@@ -52,8 +57,6 @@ logger:
   default: warning
   logs:
     custom_components.nymea_hem: debug
-    custom_components.nymea_hem.sensor: debug
-    custom_components.nymea_hem.nymea_client: debug
 ```
 
 Logs can help identify connection, authentication, polling, and device-state mapping problems.
@@ -105,6 +108,17 @@ Feedback and contributions are welcome. Please open an issue or submit a pull re
 Special thanks to [@fischit87](https://github.com/fischit87) for the substantial device-model, sensor-classification, energy-dashboard, and connection-resilience improvements included in version 1.1.0.
 
 ## Release Notes
+
+### 1.2.0
+
+- A connection problem no longer triggers repeated logins (#8). A rejected password stops polling and asks for new credentials.
+- Replaced the deprecated `via_device` parameter and fixed the device class of the market price sensor (#9).
+- Numeric sensors have a state class, so their history is drawn as a line (#3).
+- Device classes now follow the unit. Before, every state of a smart meter was classed as energy.
+- Fixed a crash when a name with special characters was split across two network packets.
+- Sensors become unavailable when the server cannot be reached.
+- The integration retries when the server is offline during startup.
+- Added reauthentication, reconfiguration, translations and tests.
 
 ### 1.1.0 — 2026-07-15
 

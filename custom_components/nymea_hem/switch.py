@@ -6,40 +6,22 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 
-from .const import DOMAIN
-from .entity import NymeaWritableStateEntity, writable_state_map
-
-import logging
-
-_LOGGER = logging.getLogger(__name__)
+from .entity import NymeaWritableStateEntity, state_types, writable_state_map
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities) -> None:
-    data = hass.data[DOMAIN][config_entry.entry_id]
-    coordinator = data["coordinator"]
-    client = data["client"]
+    coordinator = config_entry.runtime_data
     entities = []
     for thing in coordinator.data or []:
-        state_types = {
-            state["id"]: state
-            for state in thing.get("thingClassDetails", {}).get("stateTypes", [])
-            if state.get("id")
-        }
+        types = state_types(thing)
         for state_id, (action, param) in writable_state_map(thing).items():
-            state_type = state_types[state_id]
-            if (
-                state_type.get("type") == "Bool"
-                and not (
-                    state_type.get("possibleValues")
-                    or param.get("allowedValues")
-                )
+            state_type = types[state_id]
+            if state_type.get("type") == "Bool" and not (
+                state_type.get("possibleValues") or param.get("allowedValues")
             ):
                 entities.append(
-                    NymeaStateSwitch(
-                        coordinator, client, thing, state_type, action, param
-                    )
+                    NymeaStateSwitch(coordinator, thing, state_type, action, param)
                 )
-    _LOGGER.info("Adding %d writable nymea switch entities", len(entities))
     async_add_entities(entities)
 
 

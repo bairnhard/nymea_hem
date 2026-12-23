@@ -1,0 +1,46 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to nymea",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "username": "Username",
+          "password": "Password",
+          "ssl": "Use TLS",
+          "poll_interval": "Polling interval (seconds)"
+        }
+      },
+      "reconfigure": {
+        "title": "Change connection",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "username": "Username",
+          "password": "Password",
+          "ssl": "Use TLS",
+          "poll_interval": "Polling interval (seconds)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "The nymea server rejected the username or password.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect. Check host, port and TLS setting.",
+      "invalid_auth": "Username or password rejected."
+    },
+    "abort": {
+      "already_configured": "This server is already set up.",
+      "reauth_successful": "Sign-in updated.",
+      "reconfigure_successful": "Connection updated.",
+      "unique_id_mismatch": "This is a different nymea server."
+    }
+  }
+}

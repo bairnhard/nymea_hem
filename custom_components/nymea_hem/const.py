@@ -1,21 +1,43 @@
-"""Constants for Nymea HEM integration."""
+"""Constants for the Nymea HEM integration."""
+
+from homeassistant.const import (
+    PERCENTAGE,
+    UnitOfElectricCurrent,
+    UnitOfElectricPotential,
+    UnitOfEnergy,
+    UnitOfFrequency,
+    UnitOfPower,
+    UnitOfTemperature,
+    UnitOfTime,
+)
 
 DOMAIN = "nymea_hem"
 
-CONF_HOST = "host"
-CONF_PORT = "port"
-CONF_USERNAME = "username"
-CONF_PASSWORD = "password"
 CONF_SSL = "ssl"
 CONF_POLL_INTERVAL = "poll_interval"
 
 DEFAULT_PORT = 2222
 DEFAULT_SSL = True
 DEFAULT_POLL_INTERVAL = 60
+MIN_POLL_INTERVAL = 5
+MAX_POLL_INTERVAL = 3600
 
-ATTR_THING_CLASS_ID = "thing_class_id"
-ATTR_THING_CLASS_NAME = "thing_class_name"
-ATTR_STATE_TYPE_ID = "state_type_id"
-ATTR_STATE_NAME = "state_name"
-ATTR_VALUE_IN_STATE = "value_in_state"
-ATTR_VALUE_PAYLOAD = "value_payload"
+UNIT_MAP: dict[str, str | None] = {
+    "UnitAmpere": UnitOfElectricCurrent.AMPERE,
+    "UnitDegreeCelsius": UnitOfTemperature.CELSIUS,
+    "UnitEuroCentPerKiloWattHour": "ct/kWh",
+    "UnitHertz": UnitOfFrequency.HERTZ,
+    "UnitHours": UnitOfTime.HOURS,
+    "UnitKiloWattHour": UnitOfEnergy.KILO_WATT_HOUR,
+    "UnitLux": "lx",
+    "UnitMinutes": UnitOfTime.MINUTES,
+    "UnitNone": None,
+    "UnitOhm": "Ω",
+    "UnitPartsPerMillion": "ppm",
+    "UnitPercentage": PERCENTAGE,
+    "UnitSeconds": UnitOfTime.SECONDS,
+    "UnitUnixTime": None,
+    "UnitVolt": UnitOfElectricPotential.VOLT,
+    "UnitVoltAmpereReactive": "var",
+    "UnitWatt": UnitOfPower.WATT,
+}
